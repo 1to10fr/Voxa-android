@@ -2,7 +2,7 @@
 
 Free voice dictation for Android. Hold the mic, speak, let go. Clean text lands wherever your cursor is.
 
-Android has no system-wide "hold a key" hotkey like Windows, so Voxa is a **keyboard**. Switch to it in any app, hold the mic button, and the text is typed into the focused field.
+Android has no system-wide "hold a key" hotkey like Windows, so Voxa is a **full keyboard** (QWERTY, numbers and symbols, shift, auto-capitalize) with the mic built into the bottom row. It uses the same look as the desktop app: near-black, hot pink, soft glow. Switch to it in any app, hold the mic, and the text is typed into the focused field.
 
 ## Build
 
@@ -26,6 +26,15 @@ Push this project to a GitHub repo. The included workflow (`.github/workflows/bu
 4. Paste a free **Groq API key** (console.groq.com/keys) and tap **Save**.
 5. Tap any text field, switch to Voxa (the globe key, or **Switch to Voxa now**).
 6. Hold the mic, speak, release.
+
+## Full keyboard or mic only
+
+In the Voxa app, under **Keyboard**, pick:
+
+- **Full keyboard**: QWERTY, numbers, symbols and the mic.
+- **Mic only**: just a big mic with globe, backspace and enter keys.
+
+The change applies the next time the keyboard opens.
 
 ## Using it
 

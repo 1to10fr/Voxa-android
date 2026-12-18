@@ -12,11 +12,10 @@ import android.os.SystemClock
 import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.text.InputType
 import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
-import android.widget.ImageButton
-import android.widget.TextView
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -26,6 +25,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
+import kotlin.math.sqrt
 
 /**
  * Voxa keyboard: hold the mic to talk, release to insert cleaned-up text.
@@ -37,8 +37,7 @@ class VoxaIME : InputMethodService() {
     private val handler = Handler(Looper.getMainLooper())
     private lateinit var prefs: Prefs
 
-    private var status: TextView? = null
-    private var mic: ImageButton? = null
+    private var kb: VoxaKeyboardView? = null
 
     private var recorder: MediaRecorder? = null
     private var audioFile: File? = null
@@ -47,8 +46,17 @@ class VoxaIME : InputMethodService() {
     private var locked = false
     private var busy = false
 
-    private val idleHint = "Hold to talk · tap for hands-free"
-    private val resetStatus = Runnable { if (!busy && recorder == null) status?.text = idleHint }
+    private val idleHint = "Hold the mic to talk"
+    private val resetStatus = Runnable { if (!busy && recorder == null) kb?.setStatus(idleHint) }
+
+    private val levelPoll = object : Runnable {
+        override fun run() {
+            val r = recorder ?: return
+            val amp = runCatching { r.maxAmplitude }.getOrDefault(0)
+            kb?.pushLevel(sqrt(amp / 16000f))
+            handler.postDelayed(this, 70)
+        }
+    }
 
     private val repeatDelete = object : Runnable {
         override fun run() {
@@ -63,17 +71,55 @@ class VoxaIME : InputMethodService() {
     }
 
     override fun onCreateInputView(): View {
-        val v = layoutInflater.inflate(R.layout.keyboard_view, null)
-        status = v.findViewById(R.id.status)
-        mic = v.findViewById<ImageButton>(R.id.mic).also {
-            it.setOnTouchListener { view, e -> onMicTouch(view, e) }
+        val v = VoxaKeyboardView(this)
+        v.listener = object : VoxaKeyboardView.Listener {
+            override fun onKeyText(text: String) {
+                currentInputConnection?.commitText(text, 1)
+                refreshAutoShift()
+            }
+
+            override fun onBackspace(down: Boolean) {
+                if (down) {
+                    sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL)
+                    handler.postDelayed(repeatDelete, 400)
+                } else {
+                    handler.removeCallbacks(repeatDelete)
+                }
+            }
+
+            override fun onEnter() = pressEnter()
+            override fun onSwitchKeyboard() = switchKeyboard()
+            override fun onOpenSettings() = openSettings()
+            override fun onMic(view: View, e: MotionEvent) = onMicTouch(view, e)
         }
-        v.findViewById<View>(R.id.btn_switch).setOnClickListener { switchKeyboard() }
-        v.findViewById<View>(R.id.btn_space).setOnClickListener { currentInputConnection?.commitText(" ", 1) }
-        v.findViewById<View>(R.id.btn_enter).setOnClickListener { pressEnter() }
-        v.findViewById<View>(R.id.btn_settings).setOnClickListener { openSettings() }
-        v.findViewById<View>(R.id.btn_back).setOnTouchListener { _, e -> onBackspaceTouch(e) }
+        v.setCompact(!prefs.fullKeyboard)
+        kb = v
         return v
+    }
+
+    override fun onEvaluateFullscreenMode() = false
+
+    override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
+        super.onStartInputView(info, restarting)
+        val cls = (info?.inputType ?: 0) and InputType.TYPE_MASK_CLASS
+        kb?.setCompact(!prefs.fullKeyboard)
+        kb?.resetLayer(cls == InputType.TYPE_CLASS_NUMBER || cls == InputType.TYPE_CLASS_PHONE)
+        refreshAutoShift()
+    }
+
+    override fun onUpdateSelection(
+        oldSelStart: Int, oldSelEnd: Int, newSelStart: Int, newSelEnd: Int,
+        candidatesStart: Int, candidatesEnd: Int
+    ) {
+        super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
+        refreshAutoShift()
+    }
+
+    private fun refreshAutoShift() {
+        val info = currentInputEditorInfo ?: return
+        val ic = currentInputConnection ?: return
+        val caps = info.inputType != 0 && ic.getCursorCapsMode(info.inputType) != 0
+        kb?.setAutoShift(caps)
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {
@@ -108,7 +154,7 @@ class VoxaIME : InputMethodService() {
                 val held = SystemClock.uptimeMillis() - pressedAt
                 if (held < TAP_MS) {     // quick tap = lock hands-free
                     locked = true
-                    setStatus("Listening… tap to stop")
+                    setStatus("Listening · tap mic to stop")
                 } else {
                     finishRecording()
                 }
@@ -116,17 +162,6 @@ class VoxaIME : InputMethodService() {
             MotionEvent.ACTION_CANCEL -> {
                 if (!locked && recorder != null) finishRecording()
             }
-        }
-        return true
-    }
-
-    private fun onBackspaceTouch(e: MotionEvent): Boolean {
-        when (e.actionMasked) {
-            MotionEvent.ACTION_DOWN -> {
-                sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL)
-                handler.postDelayed(repeatDelete, 400)
-            }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> handler.removeCallbacks(repeatDelete)
         }
         return true
     }
@@ -174,6 +209,7 @@ class VoxaIME : InputMethodService() {
         recordStartedAt = SystemClock.uptimeMillis()
         setRecordingUi(true)
         setStatus("Listening…")
+        handler.post(levelPoll)
     }
 
     private fun finishRecording() {
@@ -183,6 +219,7 @@ class VoxaIME : InputMethodService() {
         recorder = null
         audioFile = null
         locked = false
+        handler.removeCallbacks(levelPoll)
 
         var ok = true
         try {
@@ -205,6 +242,7 @@ class VoxaIME : InputMethodService() {
         val r = recorder ?: return
         recorder = null
         locked = false
+        handler.removeCallbacks(levelPoll)
         runCatching { r.stop() }
         runCatching { r.release() }
         audioFile?.delete()
@@ -337,11 +375,11 @@ class VoxaIME : InputMethodService() {
     // ------------------------------------------------------------------ ui
 
     private fun setRecordingUi(on: Boolean) {
-        mic?.setBackgroundResource(if (on) R.drawable.mic_active else R.drawable.mic_idle)
+        kb?.setRecording(on)
     }
 
     private fun setStatus(msg: String, autoReset: Boolean = false) {
-        status?.text = msg
+        kb?.setStatus(msg)
         handler.removeCallbacks(resetStatus)
         if (autoReset) handler.postDelayed(resetStatus, 2500)
     }

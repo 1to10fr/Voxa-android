@@ -36,6 +36,11 @@ class Prefs(context: Context) {
         get() = str("snippets")
         set(v) = put("snippets", v)
 
+    /** true = full QWERTY keyboard with the mic; false = just the mic (compact). */
+    var fullKeyboard: Boolean
+        get() = sp.getBoolean("fullKeyboard", true)
+        set(v) = sp.edit().putBoolean("fullKeyboard", v).apply()
+
     var wordsDictated: Long
         get() = sp.getLong("words", 0L)
         set(v) = sp.edit().putLong("words", v).apply()
